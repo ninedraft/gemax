@@ -1,6 +1,7 @@
 package gemax
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/ninedraft/gemax/gemax/status"
 	"golang.org/x/net/netutil"
@@ -33,6 +35,8 @@ type Server struct {
 	//	0 - DefaultMaxConnections
 	//	<0 - no limitation
 	MaxConnections int
+
+	ConnReadTimeout, ConnWriteTimeout time.Duration
 
 	mu        sync.RWMutex
 	conns     map[*connTrack]struct{}
@@ -135,21 +139,41 @@ func (server *Server) closeAll() {
 	}
 }
 
+func ctxDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	var deadline, deadlineOK = ctx.Deadline()
+	if deadlineOK {
+		return deadline
+	}
+
+	timeout = cmp.Or(timeout, time.Second)
+
+	return time.Now().Add(timeout)
+}
+
+func (server *Server) connSetReadDeadline(ctx context.Context, conn net.Conn) {
+	deadline := ctxDeadline(ctx, server.ConnReadTimeout)
+	_ = conn.SetReadDeadline(deadline)
+}
+
+func (server *Server) connSetWriteDeadline(ctx context.Context, conn net.Conn) {
+	deadline := ctxDeadline(ctx, server.ConnWriteTimeout)
+	_ = conn.SetWriteDeadline(deadline)
+}
+
 func (server *Server) handle(ctx context.Context, conn net.Conn) {
 	defer ignoreErr(conn.Close)
 	if server.ConnContext != nil {
 		ctx = server.ConnContext(ctx, conn)
 	}
-	var deadline, deadlineOK = ctx.Deadline()
-	if deadlineOK {
-		_ = conn.SetDeadline(deadline)
-	}
+
 	var rw = newResponseWriter(conn)
 	defer func() {
 		if !rw.isClosed {
 			_ = rw.Close()
 		}
 	}()
+
+	server.connSetReadDeadline(ctx, conn)
 	var req, errParseReq = ParseIncomingRequest(conn, conn.RemoteAddr().String())
 	if errParseReq != nil {
 		const code = status.BadRequest
@@ -176,6 +200,7 @@ func (server *Server) handle(ctx context.Context, conn net.Conn) {
 		server.logf("ERRO: recovered panic: %v\n%s", recovered, stack)
 	}()
 
+	server.connSetWriteDeadline(ctx, conn)
 	server.Handler(ctx, rw, req)
 
 	isPanicked = false
