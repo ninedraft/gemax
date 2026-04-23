@@ -98,6 +98,7 @@ func (server *Server) Serve(ctx context.Context, listener net.Listener) error {
 			defer server.removeTrack(track)
 
 			if err := handshake(ctx, conn); err != nil {
+				ignoreErr(conn.Close)
 				server.logf("WARN: handshake with %q failed: %v", conn.RemoteAddr(), err)
 				return
 			}
