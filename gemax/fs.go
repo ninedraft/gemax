@@ -8,8 +8,10 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
+	"unicode"
 
 	"github.com/ninedraft/gemax/gemax/status"
 )
@@ -122,15 +124,34 @@ func (fileSystem *FileSystem) serveDir(rw ResponseWriter, req IncomingRequest, d
 	if dirname == "." || dirname == "" {
 		dirname = req.URL().Host + "/"
 	}
+	dirname = sanitizeGemtextText(dirname)
 	_, _ = io.WriteString(rw, "# "+dirname+"\n\n")
 	for _, entry := range entries {
-		var fileLink = path.Join(req.URL().Path, entry.Name())
-		var _, errWriteEntry = fmt.Fprintf(rw, "=> %s %s \r\n", fileLink, entry.Name())
+		var name = entry.Name()
+		var fileLink = listingFileLink(req.URL().Path, name)
+		var label = sanitizeGemtextText(name)
+		var _, errWriteEntry = fmt.Fprintf(rw, "=> %s %s\r\n", fileLink, label)
 		if errWriteEntry != nil {
-			fileSystem.logf("ERROR: serving dir %s: writing file entry %s: %v", dir, entry.Name(), errWriteEntry)
+			fileSystem.logf("ERROR: serving dir %s: writing file entry %q: %v", dir, name, errWriteEntry)
 			return
 		}
 	}
+}
+
+func sanitizeGemtextText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), unicode.IsControl(r):
+			return ' '
+		default:
+			return r
+		}
+	}, s)
+}
+
+func listingFileLink(reqPath, entryName string) string {
+	var escapedName = url.PathEscape(entryName)
+	return path.Join(reqPath, escapedName)
 }
 
 func (fileSystem *FileSystem) serveIndexFile(rw ResponseWriter, dir string, names ...string) bool {

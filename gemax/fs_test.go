@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -69,6 +70,56 @@ func TestFS_ReadDirError_NilLogger_NoPanic(test *testing.T) {
 	}
 }
 
+func TestFS_ServeDir_SanitizesEntryNames(test *testing.T) {
+	test.Parallel()
+
+	var entries = []string{
+		"normal.gmi",
+		"safe-name\n=> phishing-link",
+		"with\rcr\tand space.gmi",
+	}
+
+	var fserve = gemax.FileSystem{
+		FS: listingFS{entries: entries},
+	}
+	var rw = &responseWriter{}
+	var req = &incomingRequest{
+		remoteAddr: test.Name(),
+	}
+	req.url, _ = url.Parse("gemini://example.com/")
+
+	fserve.Serve(test.Context(), rw, req)
+
+	if rw.status != status.Success {
+		test.Fatalf("expected %q, got %q", status.Success, rw.status)
+	}
+
+	var body = rw.b.String()
+	if got, want := countGemtextLinks(body), len(entries); got != want {
+		test.Fatalf("expected %d gemtext links, got %d; body:\n%s", want, got, body)
+	}
+	if strings.Contains(body, "\n=> phishing-link ") {
+		test.Fatalf("unexpected injected line from file name; body:\n%s", body)
+	}
+	if !strings.Contains(body, "=> /safe-name%0A=%3E%20phishing-link safe-name => phishing-link\r\n") {
+		test.Fatalf("expected encoded link and sanitized label for newline case; body:\n%s", body)
+	}
+	if !strings.Contains(body, "=> /with%0Dcr%09and%20space.gmi with cr and space.gmi\r\n") {
+		test.Fatalf("expected encoded link and sanitized label for CR/TAB case; body:\n%s", body)
+	}
+}
+
+func countGemtextLinks(body string) int {
+	var count int
+	var normalized = strings.ReplaceAll(body, "\r\n", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if strings.HasPrefix(line, "=> ") {
+			count++
+		}
+	}
+	return count
+}
+
 type readDirErrorFS struct{}
 
 func (fsys readDirErrorFS) Open(name string) (fs.File, error) {
@@ -95,6 +146,74 @@ func (info readDirErrorInfo) Mode() fs.FileMode  { return fs.ModeDir }
 func (info readDirErrorInfo) ModTime() time.Time { return time.Time{} }
 func (info readDirErrorInfo) IsDir() bool        { return true }
 func (info readDirErrorInfo) Sys() any           { return nil }
+
+type listingFS struct {
+	entries []string
+}
+
+func (fsys listingFS) Open(name string) (fs.File, error) {
+	if name == "." {
+		return &listingDirFile{entries: fsys.entries}, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (fsys listingFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name != "." {
+		return nil, fs.ErrNotExist
+	}
+	return toDirEntries(fsys.entries), nil
+}
+
+type listingDirFile struct {
+	entries []string
+}
+
+func (file *listingDirFile) Stat() (fs.FileInfo, error) { return listingDirInfo{name: "."}, nil }
+func (file *listingDirFile) Read([]byte) (int, error)   { return 0, io.EOF }
+func (file *listingDirFile) Close() error               { return nil }
+func (file *listingDirFile) ReadDir(int) ([]fs.DirEntry, error) {
+	return toDirEntries(file.entries), nil
+}
+
+type listingDirInfo struct {
+	name string
+}
+
+func (info listingDirInfo) Name() string       { return info.name }
+func (info listingDirInfo) Size() int64        { return 0 }
+func (info listingDirInfo) Mode() fs.FileMode  { return fs.ModeDir }
+func (info listingDirInfo) ModTime() time.Time { return time.Time{} }
+func (info listingDirInfo) IsDir() bool        { return true }
+func (info listingDirInfo) Sys() any           { return nil }
+
+type listingDirEntry struct {
+	name string
+}
+
+func (entry listingDirEntry) Name() string               { return entry.name }
+func (entry listingDirEntry) IsDir() bool                { return false }
+func (entry listingDirEntry) Type() fs.FileMode          { return 0 }
+func (entry listingDirEntry) Info() (fs.FileInfo, error) { return listingFileInfo{name: entry.name}, nil }
+
+type listingFileInfo struct {
+	name string
+}
+
+func (info listingFileInfo) Name() string       { return info.name }
+func (info listingFileInfo) Size() int64        { return 0 }
+func (info listingFileInfo) Mode() fs.FileMode  { return 0 }
+func (info listingFileInfo) ModTime() time.Time { return time.Time{} }
+func (info listingFileInfo) IsDir() bool        { return false }
+func (info listingFileInfo) Sys() any           { return nil }
+
+func toDirEntries(names []string) []fs.DirEntry {
+	var entries = make([]fs.DirEntry, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, listingDirEntry{name: name})
+	}
+	return entries
+}
 
 type incomingRequest struct {
 	url        *url.URL
