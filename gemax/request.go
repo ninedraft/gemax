@@ -14,10 +14,10 @@ import (
 	"slices"
 )
 
-var requestSuffix = []byte("\n")
+const requestSuffix = "\r\n"
 
 // MaxRequestSize is the maximum incoming request size in bytes.
-const MaxRequestSize = int64(1024 + len("\r\n"))
+const MaxRequestSize = int64(1024 + len(requestSuffix))
 
 // IncomingRequest describes a server side request object.
 type IncomingRequest interface {
@@ -48,11 +48,16 @@ func ParseIncomingRequest(re io.Reader, remoteAddr string) (IncomingRequest, err
 		return nil, errLine
 	}
 
-	if !bytes.HasSuffix(line, requestSuffix) {
+	line, ok := bytes.CutSuffix(line, []byte(requestSuffix))
+	if !ok {
 		return nil, ErrBadRequest
 	}
 
-	line = bytes.TrimRight(line, "\r\n")
+	// ParseRequestURI is designed for request URLs and does not populate Fragment.
+	// Detect raw '#' markers in URL to reject fragment-bearing requests.
+	if bytes.ContainsRune(line, '#') {
+		return nil, fmt.Errorf("%w: fragment is not permitted", ErrBadRequest)
+	}
 
 	parsed, errParse := url.ParseRequestURI(string(line))
 	if errParse != nil {
@@ -65,6 +70,10 @@ func ParseIncomingRequest(re io.Reader, remoteAddr string) (IncomingRequest, err
 
 	if !isValidPath(parsed.Path) {
 		return nil, fmt.Errorf("%w: %w", ErrBadRequest, errDotPath)
+	}
+
+	if parsed.User != nil {
+		return nil, fmt.Errorf("%w: user info is not permitted", ErrBadRequest)
 	}
 
 	if parsed.Path == "" {

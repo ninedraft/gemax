@@ -62,10 +62,8 @@ func TestParseIncomingRequest(t *testing.T) {
 		"gemini://example.com\r\n", expect{
 			url: "gemini://example.com/",
 		})
-	tc("valid no \\r",
-		"gemini://example.com\n", expect{
-			url: "gemini://example.com/",
-		})
+	tc("lf only without \\r",
+		"gemini://example.com\n", expect{err: true})
 	tc("valid with path",
 		"gemini://example.com/path\r\n", expect{
 			url: "gemini://example.com/path",
@@ -73,6 +71,18 @@ func TestParseIncomingRequest(t *testing.T) {
 	tc("valid with path and query",
 		"gemini://example.com/path?query=value\r\n", expect{
 			url: "gemini://example.com/path?query=value",
+		})
+	tc("valid with encoded hash in path",
+		"gemini://example.com/path%23part\r\n", expect{
+			url: "gemini://example.com/path%23part",
+		})
+	tc("valid with encoded hash in query",
+		"gemini://example.com/path?query=%23value\r\n", expect{
+			url: "gemini://example.com/path?query=%23value",
+		})
+	tc("valid with encoded hash in path and query",
+		"gemini://example.com/path%23part?query=%23value\r\n", expect{
+			url: "gemini://example.com/path%23part?query=%23value",
 		})
 	tc("valid http",
 		"http://example.com\r\n", expect{
@@ -88,6 +98,16 @@ func TestParseIncomingRequest(t *testing.T) {
 		"gemini://example.com", expect{err: true})
 	tc("no \\n",
 		"gemini://example.com\r", expect{err: true})
+	tc("reject userinfo",
+		"gemini://user@example.com/path\r\n", expect{err: true})
+	tc("reject fragment in path",
+		"gemini://example.com/path#frag\r\n", expect{err: true})
+	tc("reject fragment in query",
+		"gemini://example.com/path?query=value#frag\r\n", expect{err: true})
+	tc("reject extra CR before LF",
+		"gemini://example.com/path\r\r\n", expect{err: true})
+	tc("reject multiple extra CR before LF",
+		"gemini://example.com/path\r\r\r\n", expect{err: true})
 }
 
 func TestRequest_Certificates(test *testing.T) {
