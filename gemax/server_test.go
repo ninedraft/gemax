@@ -443,6 +443,75 @@ func TestListenAndServe_SNIAndResponse(test *testing.T) {
 	assertEq(test, string(response), "20 text/gemini\r\nok", "unexpected server response")
 }
 
+func TestServer_NonSuccessStatusCodes_HeaderOnly(test *testing.T) {
+	test.Parallel()
+
+	type statusCase struct {
+		path string
+		code status.Code
+		meta string
+	}
+
+	var cases = []statusCase{
+		{path: "/input", code: status.Input, meta: "enter query"},
+		{path: "/input-sensitive", code: status.InputSensitive, meta: "enter password"},
+		{path: "/redirect", code: status.Redirect, meta: "/new-place"},
+		{path: "/temp", code: status.TemporaryFailure, meta: "temporary issue"},
+		{path: "/cgi", code: status.CGIError, meta: "cgi failed"},
+		{path: "/proxy", code: status.ProxyError, meta: "proxy failed"},
+		{path: "/slow-down", code: status.SlowDown, meta: "5"},
+		{path: "/gone", code: status.Gone, meta: "resource removed"},
+		{path: "/proxy-refused", code: status.ProxyRequestRefused, meta: "proxy denied"},
+		{path: "/cert-required", code: status.ClientCertificateRequired, meta: "need cert"},
+		{path: "/cert-not-authorized", code: status.CertificateNotAuthorized, meta: "cert denied"},
+		{path: "/cert-not-valid", code: status.ClientCertificateNotValid, meta: "cert invalid"},
+	}
+
+	var byPath = make(map[string]statusCase, len(cases))
+	for _, statusCase := range cases {
+		byPath[statusCase.path] = statusCase
+	}
+
+	var listener, server = setupServer(test,
+		func(_ context.Context, rw gemax.ResponseWriter, req gemax.IncomingRequest) {
+			statusCase, ok := byPath[req.URL().Path]
+			if !ok {
+				rw.WriteStatus(status.BadRequest, "unexpected path")
+				return
+			}
+
+			rw.WriteStatus(statusCase.code, statusCase.meta)
+			_, _ = io.WriteString(rw, "must-not-be-written")
+		},
+	)
+	server.Hosts = []string{"example.com"}
+
+	var ctx = test.Context()
+	runTask(test, func() {
+		var errServe = server.Serve(ctx, listener)
+		switch {
+		case errServe == nil, errors.Is(errServe, net.ErrClosed):
+			return
+		default:
+			test.Logf("test server: Serve: %v", errServe)
+		}
+	})
+	test.Cleanup(func() { _ = listener.Close() })
+
+	for _, statusCase := range cases {
+		var requestLine = fmt.Sprintf("gemini://example.com%s\r\n", statusCase.path)
+		var rawResponse, errRead = dialAndWriteRaw(test, ctx, listener, "%s", requestLine)
+		if !errors.Is(errRead, io.EOF) {
+			test.Fatalf("%s: expected EOF, got %v", statusCase.path, errRead)
+		}
+
+		var want = fmt.Sprintf("%d %s\r\n", statusCase.code, statusCase.meta)
+		if string(rawResponse) != want {
+			test.Fatalf("%s: expected %q, got %q", statusCase.path, want, rawResponse)
+		}
+	}
+}
+
 // emulates michael-lazar/gemini-diagnostics localhost $PORT --checks='URLDotEscape'
 func TestURLDotEscape(test *testing.T) {
 	var listener, server = setupEchoServer(test)

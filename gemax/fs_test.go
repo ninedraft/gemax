@@ -109,6 +109,120 @@ func TestFS_ServeDir_SanitizesEntryNames(test *testing.T) {
 	}
 }
 
+func TestFS_ServeFile_Gemtext(test *testing.T) {
+	test.Parallel()
+
+	var wantBody = []byte("# hello from file\n")
+	var fserve = gemax.FileSystem{
+		FS: fstest.MapFS{
+			"doc.gmi": {Data: wantBody},
+		},
+	}
+	var rw = &responseWriter{}
+	var req = &incomingRequest{remoteAddr: test.Name()}
+	req.url, _ = url.Parse("gemini://example.com/doc.gmi")
+
+	fserve.Serve(test.Context(), rw, req)
+
+	if rw.status != status.Success {
+		test.Fatalf("expected %q, got %q", status.Success, rw.status)
+	}
+	if rw.meta != gemax.MIMEGemtext {
+		test.Fatalf("expected %q, got %q", gemax.MIMEGemtext, rw.meta)
+	}
+	if !bytes.Equal(rw.b.Bytes(), wantBody) {
+		test.Fatalf("expected %q, got %q", wantBody, rw.b.Bytes())
+	}
+}
+
+func TestFS_ServeFile_Binary(test *testing.T) {
+	test.Parallel()
+
+	var wantBody = []byte{0x00, 0x01, 0x02, 0x03}
+	var fserve = gemax.FileSystem{
+		FS: fstest.MapFS{
+			"blob.bin": {Data: wantBody},
+		},
+	}
+	var rw = &responseWriter{}
+	var req = &incomingRequest{remoteAddr: test.Name()}
+	req.url, _ = url.Parse("gemini://example.com/blob.bin")
+
+	fserve.Serve(test.Context(), rw, req)
+
+	if rw.status != status.Success {
+		test.Fatalf("expected %q, got %q", status.Success, rw.status)
+	}
+	if rw.meta != "application/octet-stream" {
+		test.Fatalf("expected %q, got %q", "application/octet-stream", rw.meta)
+	}
+	if !bytes.Equal(rw.b.Bytes(), wantBody) {
+		test.Fatalf("expected %q, got %q", wantBody, rw.b.Bytes())
+	}
+}
+
+func TestFS_ServeDir_IndexFiles(test *testing.T) {
+	test.Parallel()
+
+	type indexCase struct {
+		name     string
+		files    fstest.MapFS
+		wantBody string
+	}
+
+	var cases = []indexCase{
+		{
+			name: "uses index.gmi",
+			files: fstest.MapFS{
+				"blog/index.gmi": {Data: []byte("# from index.gmi\n")},
+				"blog/post.gmi":  {Data: []byte("# post\n")},
+			},
+			wantBody: "# from index.gmi\n",
+		},
+		{
+			name: "uses index.gemini",
+			files: fstest.MapFS{
+				"blog/index.gemini": {Data: []byte("# from index.gemini\n")},
+				"blog/post.gmi":     {Data: []byte("# post\n")},
+			},
+			wantBody: "# from index.gemini\n",
+		},
+		{
+			name: "prefers index.gmi over index.gemini",
+			files: fstest.MapFS{
+				"blog/index.gmi":    {Data: []byte("# from preferred index.gmi\n")},
+				"blog/index.gemini": {Data: []byte("# from fallback index.gemini\n")},
+				"blog/post.gmi":     {Data: []byte("# post\n")},
+			},
+			wantBody: "# from preferred index.gmi\n",
+		},
+	}
+
+	for _, indexCase := range cases {
+		test.Run(indexCase.name, func(test *testing.T) {
+			var fserve = gemax.FileSystem{FS: indexCase.files}
+			var rw = &responseWriter{}
+			var req = &incomingRequest{remoteAddr: test.Name()}
+			req.url, _ = url.Parse("gemini://example.com/blog/")
+
+			fserve.Serve(test.Context(), rw, req)
+
+			if rw.status != status.Success {
+				test.Fatalf("expected %q, got %q", status.Success, rw.status)
+			}
+			if rw.meta != gemax.MIMEGemtext {
+				test.Fatalf("expected %q, got %q", gemax.MIMEGemtext, rw.meta)
+			}
+			if rw.b.String() != indexCase.wantBody {
+				test.Fatalf("expected %q, got %q", indexCase.wantBody, rw.b.String())
+			}
+			if strings.Contains(rw.b.String(), "=> ") {
+				test.Fatalf("did not expect generated listing links, got:\n%s", rw.b.String())
+			}
+		})
+	}
+}
+
 func countGemtextLinks(body string) int {
 	var count int
 	var normalized = strings.ReplaceAll(body, "\r\n", "\n")
@@ -191,10 +305,12 @@ type listingDirEntry struct {
 	name string
 }
 
-func (entry listingDirEntry) Name() string               { return entry.name }
-func (entry listingDirEntry) IsDir() bool                { return false }
-func (entry listingDirEntry) Type() fs.FileMode          { return 0 }
-func (entry listingDirEntry) Info() (fs.FileInfo, error) { return listingFileInfo{name: entry.name}, nil }
+func (entry listingDirEntry) Name() string      { return entry.name }
+func (entry listingDirEntry) IsDir() bool       { return false }
+func (entry listingDirEntry) Type() fs.FileMode { return 0 }
+func (entry listingDirEntry) Info() (fs.FileInfo, error) {
+	return listingFileInfo(entry), nil
+}
 
 type listingFileInfo struct {
 	name string
