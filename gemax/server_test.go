@@ -355,6 +355,94 @@ func TestLimitedListen(test *testing.T) {
 	close(trigger)
 }
 
+func TestListenAndServe_SNIAndResponse(test *testing.T) {
+	test.Parallel()
+
+	var (
+		sniName = "example.com"
+		sniSeen = make(chan string, 1)
+		done    = make(chan error, 1)
+	)
+
+	var server = gemax.Server{
+		Addr:  testaddr.Addr(),
+		Logf:  test.Logf,
+		Hosts: []string{sniName},
+		Handler: func(_ context.Context, rw gemax.ResponseWriter, _ gemax.IncomingRequest) {
+			_, _ = io.WriteString(rw, "ok")
+		},
+	}
+
+	var ctx, cancel = context.WithCancel(test.Context())
+	test.Cleanup(cancel)
+
+	go func() {
+		done <- server.ListenAndServe(ctx, &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{serverCert},
+			GetConfigForClient: func(info *tls.ClientHelloInfo) (*tls.Config, error) {
+				select {
+				case sniSeen <- info.ServerName:
+				default:
+				}
+				return nil, nil
+			},
+		})
+	}()
+
+	test.Cleanup(func() {
+		select {
+		case errServe := <-done:
+			switch {
+			case errServe == nil, errors.Is(errServe, net.ErrClosed):
+				return
+			default:
+				test.Logf("test server: ListenAndServe: %v", errServe)
+			}
+		case <-time.After(time.Second):
+			test.Log("test server: ListenAndServe goroutine did not finish within timeout")
+		}
+	})
+
+	var conn *tls.Conn
+	var errDial error
+	var clientCfg = &tls.Config{
+		ServerName: sniName,
+		//nolint:gosec // G402 - it's ok to skip verification for gemini server tests
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS13,
+	}
+	for i := range 20 {
+		conn, errDial = tls.Dial("tcp", server.Addr, clientCfg)
+		if errDial == nil {
+			break
+		}
+
+		if i == 19 {
+			test.Fatalf("server is not started: %v", errDial)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	defer func() { _ = conn.Close() }()
+
+	select {
+	case gotSNI := <-sniSeen:
+		assertEq(test, gotSNI, sniName, "unexpected SNI value")
+	case <-time.After(time.Second):
+		test.Fatal("did not capture SNI from client hello")
+	}
+
+	_, _ = fmt.Fprintf(conn, "gemini://%s/\r\n", sniName)
+	var response, errRead = io.ReadAll(conn)
+	if errors.Is(errRead, io.ErrUnexpectedEOF) {
+		test.Fatalf("expected graceful TLS close, got unexpected EOF: %v", errRead)
+	}
+	if errRead != nil {
+		test.Fatalf("reading server response: %v", errRead)
+	}
+	assertEq(test, string(response), "20 text/gemini\r\nok", "unexpected server response")
+}
+
 // emulates michael-lazar/gemini-diagnostics localhost $PORT --checks='URLDotEscape'
 func TestURLDotEscape(test *testing.T) {
 	var listener, server = setupEchoServer(test)
