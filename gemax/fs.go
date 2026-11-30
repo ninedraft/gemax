@@ -23,10 +23,12 @@ import (
 // This handler is not intended to be used as file server,
 // it's more like a static site server.
 type FileSystem struct {
-	// The backend file system.
+	// FS is the backend file system and defines the file access boundary.
+	// For disk content, open the published directory with os.OpenRoot and use
+	// its Root.FS. os.DirFS can follow symlinks outside its directory.
 	FS fs.FS
 
-	// Will be prepended to the request pats.
+	// Prefix is prepended to request paths within FS.
 	Prefix string
 	// Optional text logger.
 	Logf func(format string, args ...any)

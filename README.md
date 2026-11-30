@@ -18,6 +18,12 @@ MIT
 
 - Example static blog server [examples/server](examples/server)
 
+To serve a local directory through the loopback example, run
+`go run ./examples/server -content-dir /path/to/public`. For your own
+`gemax.FileSystem`, open the published directory with `os.OpenRoot`, set `FS`
+to `root.FS()`, and close the root after the server stops. This confines
+symlink resolution to the published tree.
+
 ## Docs
 https://pkg.go.dev/github.com/ninedraft/gemax/gemax
 

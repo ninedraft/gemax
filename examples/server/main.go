@@ -4,26 +4,20 @@ import (
 	"context"
 	"crypto/tls"
 	"embed"
+	"flag"
+	"fmt"
 	"log"
+	"net"
+	"os"
 
 	gemax "github.com/ninedraft/gemax/gemax"
 )
 
 func main() {
-	var blog = &gemax.FileSystem{
-		Prefix: "/blog",
-		FS:     blogDir,
-		Logf:   log.Printf,
-	}
+	contentDir := flag.String("content-dir", "", "serve files from this directory instead of the embedded blog")
+	flag.Parse()
 
-	var addr = "localhost:1986"
-	var ctx = context.Background()
-	var server = &gemax.Server{
-		Handler: blog.Serve,
-		Logf:    log.Printf,
-	}
-
-	var listener, errListener = tls.Listen("tcp", addr, &tls.Config{
+	var listener, errListener = tls.Listen("tcp", "localhost:1986", &tls.Config{
 		Certificates: []tls.Certificate{
 			loadCert(),
 		},
@@ -31,11 +25,31 @@ func main() {
 	if errListener != nil {
 		panic(errListener)
 	}
-	log.Println("serving at", addr)
-	var errServe = server.Serve(ctx, listener)
-	if errServe != nil {
-		panic(errServe)
+	defer func() { _ = listener.Close() }()
+	if err := serveBlog(context.Background(), listener, *contentDir); err != nil {
+		panic(err)
 	}
+}
+
+func serveBlog(ctx context.Context, listener net.Listener, contentDir string) error {
+	blog := &gemax.FileSystem{
+		Prefix: "/blog",
+		FS:     blogDir,
+		Logf:   log.Printf,
+	}
+	if contentDir != "" {
+		root, err := os.OpenRoot(contentDir)
+		if err != nil {
+			return fmt.Errorf("opening content root: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		blog.FS = root.FS()
+		blog.Prefix = ""
+	}
+
+	server := &gemax.Server{Handler: blog.Serve, Logf: log.Printf}
+	log.Println("serving at", listener.Addr())
+	return server.Serve(ctx, listener)
 }
 
 //go:embed certs/*
