@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ninedraft/gemax/gemax/status"
-	"golang.org/x/net/netutil"
 )
 
 // DefaultMaxConnections default number of maximum connections.
@@ -31,11 +30,13 @@ type Server struct {
 	ConnContext func(ctx context.Context, conn net.Conn) context.Context
 	Logf        func(format string, args ...any)
 
-	// Maximum number of simultaneous connections served by Server.
+	// Maximum number of simultaneous connections served per listener.
 	//	0 - DefaultMaxConnections
 	//	<0 - no limitation
 	MaxConnections int
 
+	// ConnReadTimeout bounds the TLS handshake and the request read separately.
+	// ConnWriteTimeout bounds response writes. A zero timeout defaults to one second.
 	ConnReadTimeout, ConnWriteTimeout time.Duration
 
 	mu        sync.RWMutex
@@ -59,7 +60,6 @@ func (server *Server) init() {
 // It respects the MaxConnections setting.
 // It will await all running handlers to end.
 func (server *Server) ListenAndServe(ctx context.Context, tlsCfg *tls.Config) error {
-	server.init()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var lc = net.ListenConfig{}
@@ -69,39 +69,44 @@ func (server *Server) ListenAndServe(ctx context.Context, tlsCfg *tls.Config) er
 		return fmt.Errorf("creating listener: %w", errListener)
 	}
 
-	if n := server.maxConnections(); n >= 0 {
-		var limited = netutil.LimitListener(tcpListener, n)
-		server.addListener(limited)
-		tcpListener = limited
-	}
-
 	var listener = tls.NewListener(tcpListener, tlsCfg)
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-	}()
-	server.addListener(listener)
 	defer ignoreErr(listener.Close)
 	return server.Serve(ctx, listener)
 }
 
-// Serve starts server on provided listener. Provided context will be passed to handlers.
-// Serve will await all running handlers to end.
+// Serve starts the server on the provided listener and respects MaxConnections.
+// It passes ctx to handlers and closes the listener when ctx is canceled.
+// Serve waits for running handlers to finish before returning.
 func (server *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server.init()
 	server.addListener(listener)
+	stopClosing := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stopClosing()
+
+	var slots chan struct{}
+	if n := server.maxConnections(); n > 0 {
+		slots = make(chan struct{}, n)
+	}
+
 	var wg sync.WaitGroup
+	defer wg.Wait()
 	for {
+		// Limit admission without wrapping the TLS connection needed for peer certificates.
+		if slots != nil {
+			slots <- struct{}{}
+		}
 		var conn, errAccept = listener.Accept()
 		if errAccept != nil {
-			wg.Wait()
 			return fmt.Errorf("gemini server: %w", errAccept)
 		}
 		var track = server.addConn(conn)
 		wg.Go(func() {
+			if slots != nil {
+				defer func() { <-slots }()
+			}
 			defer server.removeTrack(track)
 
-			if err := handshake(ctx, conn); err != nil {
+			if err := server.handshake(ctx, conn); err != nil {
 				ignoreErr(conn.Close)
 				server.logf("WARN: handshake with %q failed: %v", conn.RemoteAddr(), err)
 				return
@@ -140,30 +145,25 @@ func (server *Server) closeAll() {
 }
 
 func ctxDeadline(ctx context.Context, timeout time.Duration) time.Time {
-	var deadline, deadlineOK = ctx.Deadline()
-	if deadlineOK {
-		return deadline
+	deadline := time.Now().Add(cmp.Or(timeout, time.Second))
+	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
+		return parentDeadline
 	}
-
-	timeout = cmp.Or(timeout, time.Second)
-
-	return time.Now().Add(timeout)
-}
-
-func (server *Server) connSetReadDeadline(ctx context.Context, conn net.Conn) {
-	deadline := ctxDeadline(ctx, server.ConnReadTimeout)
-	_ = conn.SetReadDeadline(deadline)
-}
-
-func (server *Server) connSetWriteDeadline(ctx context.Context, conn net.Conn) {
-	deadline := ctxDeadline(ctx, server.ConnWriteTimeout)
-	_ = conn.SetWriteDeadline(deadline)
+	return deadline
 }
 
 func (server *Server) handle(ctx context.Context, conn net.Conn) {
 	defer ignoreErr(conn.Close)
 	if server.ConnContext != nil {
 		ctx = server.ConnContext(ctx, conn)
+	}
+
+	if err := conn.SetReadDeadline(ctxDeadline(ctx, server.ConnReadTimeout)); err != nil {
+		return
+	}
+	var req, errParseReq = ParseIncomingRequest(conn, conn.RemoteAddr().String())
+	if err := conn.SetWriteDeadline(ctxDeadline(ctx, server.ConnWriteTimeout)); err != nil {
+		return
 	}
 
 	var rw = newResponseWriter(conn)
@@ -173,8 +173,6 @@ func (server *Server) handle(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	server.connSetReadDeadline(ctx, conn)
-	var req, errParseReq = ParseIncomingRequest(conn, conn.RemoteAddr().String())
 	if errParseReq != nil {
 		const code = status.BadRequest
 		server.logf("WARN: bad request: remote_addr=%s, code=%s: %v", conn.RemoteAddr(), code, errParseReq)
@@ -200,7 +198,6 @@ func (server *Server) handle(ctx context.Context, conn net.Conn) {
 		server.logf("ERRO: recovered panic: %v\n%s", recovered, stack)
 	}()
 
-	server.connSetWriteDeadline(ctx, conn)
 	server.Handler(ctx, rw, req)
 
 	isPanicked = false
@@ -263,8 +260,10 @@ func (server *Server) buildHosts() {
 	}
 }
 
-func handshake(ctx context.Context, conn net.Conn) error {
+func (server *Server) handshake(ctx context.Context, conn net.Conn) error {
 	if c, ok := conn.(*tls.Conn); ok {
+		ctx, cancel := context.WithDeadline(ctx, ctxDeadline(ctx, server.ConnReadTimeout))
+		defer cancel()
 		return c.HandshakeContext(ctx)
 	}
 
