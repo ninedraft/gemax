@@ -122,6 +122,57 @@ func TestRedirect(test *testing.T) {
 	)
 }
 
+func TestRedirect_StripsFragments(test *testing.T) {
+	test.Parallel()
+
+	type redirectCase struct {
+		name     string
+		reqURL   string
+		target   string
+		wantMeta string
+	}
+
+	var cases = []redirectCase{
+		{
+			name:     "relative target removes fragment",
+			reqURL:   "gemini://example.com/a/page.gmi",
+			target:   "next.gmi#frag",
+			wantMeta: "gemini://example.com/a/next.gmi",
+		},
+		{
+			name:     "query keeps encoded hash but removes fragment",
+			reqURL:   "gemini://example.com/a/page.gmi?old=q",
+			target:   "?new=q%23tag#frag",
+			wantMeta: "gemini://example.com/a/page.gmi?new=q%23tag",
+		},
+		{
+			name:     "absolute gemini target removes fragment",
+			reqURL:   "gemini://example.com/a/page.gmi",
+			target:   "gemini://other.host/x?z=1#frag",
+			wantMeta: "gemini://other.host/x?z=1",
+		},
+	}
+
+	for _, redirectCase := range cases {
+		test.Run(redirectCase.name, func(test *testing.T) {
+			var rw = &responseRecorder{}
+			var req = &request{
+				remoteAddr: test.Name(),
+				url:        redirectCase.reqURL,
+			}
+
+			gemax.Redirect(rw, req, redirectCase.target, status.RedirectPermanent)
+
+			if rw.status != status.RedirectPermanent {
+				test.Fatalf("expected %s, got %s", status.RedirectPermanent, rw.status)
+			}
+			if rw.meta != redirectCase.wantMeta {
+				test.Fatalf("expected %q, got %q", redirectCase.wantMeta, rw.meta)
+			}
+		})
+	}
+}
+
 type request struct {
 	remoteAddr string
 	url        string

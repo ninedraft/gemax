@@ -12,6 +12,7 @@ import (
 
 // Redirect client to another page.
 // This handler can work with relative
+// Temporary and permanent redirects omit URL fragments.
 // If code is status.Success, then generates a small gemini document with a single redirect link.
 // This mechanism can be used as redirect on other protocol pages.
 //
@@ -25,6 +26,9 @@ func Redirect(rw ResponseWriter, req IncomingRequest, target string, code status
 		rw.WriteStatus(code, MIMEGemtext)
 		_, _ = io.WriteString(rw, "=> "+target+" redirect\r\n")
 		return
+	}
+	if isRedirect(code) {
+		target, _, _ = strings.Cut(target, "#")
 	}
 	const geminiScheme = "gemini://"
 	if strings.HasPrefix(target, geminiScheme) && len(target) > len(geminiScheme) {
