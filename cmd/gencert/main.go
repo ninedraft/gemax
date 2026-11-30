@@ -107,7 +107,7 @@ func main() {
 }
 
 func writePEM(file, name string, data []byte, perm fs.FileMode) error {
-	// #nosec G304 // hardcoded in code
+	// #nosec G304 -- The operator selects the output path through a CLI flag.
 	f, errCreate := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if errCreate != nil {
 		return fmt.Errorf("creating file: %w", errCreate)

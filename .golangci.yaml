@@ -5,6 +5,13 @@ run:
   tests: true
 linters:
   enable:
+    - gosec
+    - nolintlint
+    - forbidigo
+    - contextcheck
+    - durationcheck
+    - nilerr
+    - gomoddirectives
     - bodyclose
     - depguard
     - dogsled
@@ -14,7 +21,6 @@ linters:
     - gocritic
     - gocyclo
     - godox
-    - gosec
     - lll
     - misspell
     - nakedret
@@ -30,6 +36,20 @@ linters:
     - mnd
     - wsl
   settings:
+    gosec:
+      config:
+        global:
+          nosec-require-rules: true
+          nosec-require-justification: true
+    nolintlint:
+      allow-unused: true
+      require-explanation: true
+      require-specific: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^os\.DirFS$'
+          msg: Use os.OpenRoot and Root.FS for disk-backed Gemini content.
     depguard:
       rules:
         Main:
@@ -139,7 +159,7 @@ formatters:
       simplify: true
     goimports:
       local-prefixes:
-        - vwgroup.dev/slm
+        - github.com/ninedraft/gemax
   exclusions:
     generated: lax
     paths:
