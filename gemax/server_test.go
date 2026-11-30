@@ -175,6 +175,10 @@ func TestServerSuccess(test *testing.T) {
 
 func TestServerBadRequest(test *testing.T) {
 	var listener, server = setupEchoServer(test)
+	logged := make(chan string, 1)
+	server.Logf = func(format string, args ...any) {
+		logged <- fmt.Sprintf(format, args...)
+	}
 	defer func() { _ = listener.Close() }()
 	var ctx, cancel = context.WithCancel(context.Background())
 	test.Cleanup(cancel)
@@ -185,9 +189,18 @@ func TestServerBadRequest(test *testing.T) {
 		}
 	})
 
-	var resp = dialAndWrite(test, ctx, listener, "invalid URL\r\n")
+	const query = "example-input"
+	var resp = dialAndWrite(test, ctx, listener, "invalid URL?%s\r\n", query)
 
 	expectResponse(test, strings.NewReader(resp), "59 "+status.Text(status.BadRequest)+"\r\n")
+	select {
+	case record := <-logged:
+		if !strings.Contains(record, "bad request") || strings.Contains(record, query) {
+			test.Errorf("expected a bad-request log without the query, got %q", record)
+		}
+	default:
+		test.Error("missing bad-request log")
+	}
 }
 
 func TestServerInvalidHost(test *testing.T) {

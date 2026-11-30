@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
@@ -132,6 +133,38 @@ func TestFS_ServeFile_Gemtext(test *testing.T) {
 	}
 	if !bytes.Equal(rw.b.Bytes(), wantBody) {
 		test.Fatalf("expected %q, got %q", wantBody, rw.b.Bytes())
+	}
+}
+
+func TestFS_ServeFile_LogsSafePath(test *testing.T) {
+	test.Parallel()
+
+	const name = "tab\tname.gmi"
+	const query = "example-input"
+	var logs strings.Builder
+	fserve := gemax.FileSystem{
+		FS: fstest.MapFS{name: {Data: []byte("# example\n")}},
+		Logf: func(format string, args ...any) {
+			_, _ = fmt.Fprintf(&logs, format+"\n", args...)
+		},
+	}
+	rw := &responseWriter{}
+	req := &incomingRequest{url: &url.URL{
+		Scheme:   "gemini",
+		Host:     "example.com",
+		Path:     "/" + name,
+		RawQuery: query,
+	}}
+	fserve.Serve(test.Context(), rw, req)
+	if rw.status != status.Success {
+		test.Fatalf("expected %q, got %q", status.Success, rw.status)
+	}
+	records := logs.String()
+	if strings.Contains(records, query) {
+		test.Errorf("request query in logs: %q", records)
+	}
+	if strings.ContainsRune(records, '\t') || !strings.Contains(records, fmt.Sprintf("%q", name)) {
+		test.Errorf("expected escaped path in logs, got %q", records)
 	}
 }
 

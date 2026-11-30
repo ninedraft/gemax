@@ -175,7 +175,8 @@ func (server *Server) handle(ctx context.Context, conn net.Conn) {
 
 	if errParseReq != nil {
 		const code = status.BadRequest
-		server.logf("WARN: bad request: remote_addr=%s, code=%s: %v", conn.RemoteAddr(), code, errParseReq)
+		// URL parser errors can include the complete request, including its query.
+		server.logf("WARN: bad request: remote_addr=%q, code=%s", conn.RemoteAddr(), code)
 		rw.WriteStatus(code, status.Text(code))
 		return
 	}

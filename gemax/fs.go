@@ -38,24 +38,22 @@ var _ Handler = new(FileSystem).Serve
 
 // Serve provided file system as gemini catalogs.
 func (fileSystem *FileSystem) Serve(ctx context.Context, rw ResponseWriter, req IncomingRequest) {
-	fileSystem.logf("INFO: %s is requested", req.URL())
-
 	var p = path.Join(fileSystem.Prefix, req.URL().Path)
 	p = strings.TrimPrefix(p, "/")
 	if p == "" {
 		p = "."
 	}
-	fileSystem.logf("INFO: serving path: %s", p)
+	fileSystem.logf("INFO: serving path: %q", p)
 
 	var file, errOpen = fileSystem.FS.Open(p)
 	switch {
 	case errors.Is(errOpen, fs.ErrNotExist):
 		const code = status.NotFound
-		fileSystem.logf("WARN: %s is not found", p)
+		fileSystem.logf("WARN: %q is not found", p)
 		rw.WriteStatus(code, code.String()+": "+req.URL().Path)
 		return
 	case errOpen != nil:
-		fileSystem.logf("ERROR: serving %s: opening file: %v", p, errOpen)
+		fileSystem.logf("ERROR: serving %q: opening file: %q", p, errOpen)
 		rw.WriteStatus(status.ServerUnavailable, "")
 		return
 	}
@@ -68,7 +66,7 @@ func (fileSystem *FileSystem) Serve(ctx context.Context, rw ResponseWriter, req 
 	}
 	switch {
 	case info.IsDir() && !isDirReader(file):
-		fileSystem.logf("ERROR: serving dir %s: file is not ad directory reader!", p)
+		fileSystem.logf("ERROR: serving dir %q: file is not a directory reader", p)
 		rw.WriteStatus(status.ServerUnavailable, "")
 	case info.IsDir() && isDirReader(file):
 		_ = file.Close()
@@ -81,15 +79,15 @@ func (fileSystem *FileSystem) Serve(ctx context.Context, rw ResponseWriter, req 
 func (fileSystem *FileSystem) serveFile(rw ResponseWriter, name string, file io.Reader) {
 	var errHead = fileSystem.serveFileHead(rw, name, file)
 	if errHead != nil {
-		fileSystem.logf("serving file %s: reading file head: %v", name, errHead)
+		fileSystem.logf("serving file %q: reading file head: %q", name, errHead)
 		rw.WriteStatus(status.ServerUnavailable, "")
 		return
 	}
 	var _, errCopy = io.Copy(rw, file)
 	if errCopy != nil {
-		fileSystem.logf("ERROR: serving file %s: %v", name, errCopy)
+		fileSystem.logf("ERROR: serving file %q: %q", name, errCopy)
 	}
-	fileSystem.logf("INFO: serving file %s: ok", name)
+	fileSystem.logf("INFO: serving file %q: ok", name)
 }
 
 func (fileSystem *FileSystem) serveFileHead(rw ResponseWriter, name string, file io.Reader) error {
@@ -117,7 +115,7 @@ func (fileSystem *FileSystem) serveDir(rw ResponseWriter, req IncomingRequest, d
 	}
 	var entries, errEntries = fs.ReadDir(fileSystem.FS, dir)
 	if errEntries != nil {
-		fileSystem.logf("ERROR: serving dir %s: reading dir content: %v", dir, errEntries)
+		fileSystem.logf("ERROR: serving dir %q: reading dir content: %q", dir, errEntries)
 		rw.WriteStatus(status.ServerUnavailable, "")
 		return
 	}
@@ -134,7 +132,7 @@ func (fileSystem *FileSystem) serveDir(rw ResponseWriter, req IncomingRequest, d
 		var label = sanitizeGemtextText(name)
 		var _, errWriteEntry = fmt.Fprintf(rw, "=> %s %s\r\n", fileLink, label)
 		if errWriteEntry != nil {
-			fileSystem.logf("ERROR: serving dir %s: writing file entry %q: %v", dir, name, errWriteEntry)
+			fileSystem.logf("ERROR: serving dir %q: writing file entry %q: %q", dir, name, errWriteEntry)
 			return
 		}
 	}
@@ -161,13 +159,13 @@ func (fileSystem *FileSystem) serveIndexFile(rw ResponseWriter, dir string, name
 		var indexFile = path.Join(dir, name)
 		var data, err = fs.ReadFile(fileSystem.FS, indexFile)
 		if err != nil {
-			fileSystem.logf("WARN: serving dir %s: searching index file %s: %v", dir, indexFile, err)
+			fileSystem.logf("WARN: serving dir %q: searching index file %q: %q", dir, indexFile, err)
 			continue
 		}
 		fileSystem.serveFile(rw, indexFile, bytes.NewReader(data))
 		return true
 	}
-	fileSystem.logf("WARN: serving dir %s: searching index files %v: no index files were found", dir, names)
+	fileSystem.logf("WARN: serving dir %q: searching index files %v: no index files were found", dir, names)
 	return false
 }
 
