@@ -659,65 +659,47 @@ func TestServer_Identity(test *testing.T) {
 
 func TestServer_Identity_Error(test *testing.T) {
 	test.Parallel()
-	test.Log(
-		"Check that server handles bad handshake",
-	)
 
-	server := gemax.Server{
-		Logf:  test.Logf,
-		Addr:  testaddr.Addr(),
-		Hosts: []string{"example.com"},
-		Handler: func(context.Context, gemax.ResponseWriter, gemax.IncomingRequest) {
-			test.Errorf("handler must not be called")
+	listener, server := setupServer(test, func(context.Context, gemax.ResponseWriter, gemax.IncomingRequest) {
+		test.Error("handler called after certificate rejection")
+	})
+	ctx, cancel := context.WithTimeout(test.Context(), 5*time.Second)
+	defer cancel()
+	verified := make(chan struct{})
+	tlsListener := tls.NewListener(listener, &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAnyClientCert,
+		VerifyConnection: func(tls.ConnectionState) error {
+			close(verified)
+			return errors.New("client certificate rejected by test policy")
 		},
-	}
-
-	ctx := context.Background()
-	errTest := errors.New("test error")
-
-	go func() {
-		_ = server.ListenAndServe(ctx, &tls.Config{
-			//nolint:gosec // G402 - it's ok to skip verification for gemini server
-			InsecureSkipVerify: true,
-			Certificates:       []tls.Certificate{serverCert},
-			ClientAuth:         tls.RequireAnyClientCert,
-			// Disable session resumption since custom peer verification is used.
-			SessionTicketsDisabled: true,
-			VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
-				return errTest
-			},
-		})
-	}()
-
-	cfg := &tls.Config{
-		ServerName: "example.com",
-		//nolint:gosec // G402 - it's ok to skip verification for gemini server
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS13,
-		Certificates:       []tls.Certificate{clientCert},
-		VerifyConnection:   func(tls.ConnectionState) error { return nil },
-		VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
-			return nil
-		},
-	}
-
-	var conn net.Conn
-
-	// wait for server to start
-	for i := 0; true; i++ {
-		c, errDial := tls.Dial("tcp", server.Addr, cfg)
-
-		switch {
-		case i >= 20 && errDial != nil:
-			test.Fatal("server is not started: %w", errDial)
-		case errDial != nil:
-			test.Log("server is not started yet, retrying...")
-			continue
+	})
+	runTask(test, func() {
+		if err := server.Serve(ctx, tlsListener); !errors.Is(err, net.ErrClosed) {
+			test.Errorf("server exit: %v", err)
 		}
-		conn = c
-		_, _ = fmt.Fprintf(conn, "gemini://example.com/\r\n")
-		_ = conn.Close()
-		break
+	})
+	conn, err := listener.Dial(ctx, "tcp", test.Name())
+	if err != nil {
+		test.Fatal(err)
+	}
+	client := tls.Client(conn, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// TLS 1.2 reports the server's certificate decision during the client handshake.
+		MaxVersion: tls.VersionTLS12,
+		//nolint:gosec // The in-memory server uses the test certificate.
+		InsecureSkipVerify: true,
+		Certificates:       []tls.Certificate{clientCert},
+	})
+	defer func() { _ = client.Close() }()
+	if err := client.HandshakeContext(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		test.Fatalf("expected client certificate rejection, got %v", err)
+	}
+	select {
+	case <-verified:
+	default:
+		test.Error("server did not verify the client certificate")
 	}
 }
 
